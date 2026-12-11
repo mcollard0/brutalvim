@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "nvim/register_defs.h"
+
 /// Brutal mode types
 typedef enum {
   BRUTAL_NONE = 0,     ///< Normal Neovim mode
@@ -49,6 +51,11 @@ bool brutal_check_repeated_esc(void);
 void brutal_reset_ctrl_quit_count(void);
 void brutal_increment_ctrl_quit_count(void);
 bool brutal_check_ctrl_quit(void);
+
+// Windows-style inline clipboard helpers
+void brutal_normalize_clipboard_reg(void);
+void brutal_copy_current_line_to_clipboard(void);
+yankreg_T *brutal_get_paste_reg(int regname);
 
 #ifdef INCLUDE_GENERATED_DECLARATIONS
 # include "brutal.h.generated.h"

@@ -554,9 +554,10 @@ static void process_ctrl_c(void)
     return;
   }
 
-  // In EASY mode with visual selection active, Ctrl+C is used for copy,
-  // so don't treat it as an interrupt signal.
-  if (brutal_windows_keys_active() && Visual.active) {
+  // In EASY mode while editing interactively (Visual/Select, Normal, or Insert),
+  // Ctrl+C is used for Windows-style copy / 3x-quit, so don't set got_int.
+  if (brutal_windows_keys_active()
+      && (Visual.active || (State & (MODE_NORMAL | MODE_INSERT)))) {
     return;
   }
 

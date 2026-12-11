@@ -673,8 +673,11 @@ static int insert_execute(VimState *state, int key)
 
   if (s->c == Ctrl_V || s->c == Ctrl_Q) {
     if (brutal_mode == BRUTAL_EASY && s->c == Ctrl_V) {
-      // Paste from clipboard (+)
-      do_put('+', NULL, BACKWARD, 1, PUT_CURSEND);
+      // Paste from clipboard (+) inline at cursor position
+      yankreg_T *reg = brutal_get_paste_reg('+');
+      do_put('+', reg, BACKWARD, 1, PUT_CURSEND);
+      free_register(reg);
+      xfree(reg);
       return 1; // Stay in Insert mode
     }
     ins_ctrl_v();
@@ -738,14 +741,15 @@ static int insert_handle_key(InsertState *s)
 
   case Ctrl_C:        // End input mode
     if (s->c == Ctrl_C && brutal_mode == BRUTAL_EASY) {
+      got_int = false;
       if (Visual.active) {
-        // Visual/Select active: Copy to clipboard and reset counter
+        // Visual/Select active: Copy to clipboard inline and reset counter
         do_cmdline_cmd("normal! \"+y");
+        brutal_normalize_clipboard_reg();
         brutal_reset_ctrl_quit_count();
-        // Return to Insert mode
         return 1; // Continue in Insert mode
       } else {
-        // No selection: Increment counter
+        // No selection: Copy current line inline and increment 3x quit counter
         brutal_increment_ctrl_quit_count();
         if (brutal_check_ctrl_quit()) {
            // Exit app
@@ -754,8 +758,8 @@ static int insert_handle_key(InsertState *s)
            brutal_bypass_quit_block = false;
            return 0;
         }
-        // Don't exit insert mode
-        return 1;
+        brutal_copy_current_line_to_clipboard();
+        return 1; // Don't exit insert mode
       }
     }
 
@@ -1186,11 +1190,25 @@ static int insert_handle_key(InsertState *s)
     goto normalchar;
 
   case Ctrl_X:        // Enter CTRL-X mode
-    if (brutal_mode == BRUTAL_EASY && Visual.active) {
-        // Cut to clipboard (+)
+    if (brutal_mode == BRUTAL_EASY) {
+      if (Visual.active) {
+        // Cut selection to clipboard (+) inline
         do_cmdline_cmd("normal! \"+d");
+        brutal_normalize_clipboard_reg();
         brutal_reset_ctrl_quit_count();
         return 1; // Stay in Insert mode
+      }
+      brutal_increment_ctrl_quit_count();
+      if (brutal_check_ctrl_quit()) {
+        brutal_bypass_quit_block = true;
+        do_cmdline_cmd("qa!");
+        brutal_bypass_quit_block = false;
+        return 0;
+      }
+      // Cut current line to clipboard (+) inline
+      do_cmdline_cmd("normal! \"+dd");
+      brutal_normalize_clipboard_reg();
+      return 1; // Stay in Insert mode
     }
     ins_ctrl_x();
     break;

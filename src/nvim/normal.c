@@ -6186,26 +6186,25 @@ static void nv_esc(cmdarg_T *cap)
   }
 
   if (cap->arg) {               // true for CTRL-C
-    // EASY mode: Ctrl+C in visual mode copies to clipboard
+    // EASY mode: Ctrl+C copies selection (or current line) to clipboard inline
     if (brutal_mode == BRUTAL_EASY) {
+        got_int = false;
         if (Visual.active) {
-          // Set up yank operator - use unnamed register (0 means use default)
-          // This ensures yank works even without clipboard provider
           cap->oap->regname = '+';  // Use + register for clipboard
           cap->oap->op_type = OP_YANK;
           cap->cmdchar = 'y';  // Simulate 'y' command for do_pending_operator
 
-          // Call do_pending_operator to execute the yank on the visual selection
+          // Execute yank on the visual/select selection and normalize inline
           do_pending_operator(cap, curwin->w_curswant, false);
+          brutal_normalize_clipboard_reg();
 
           // Ensure clean state after operation
           clearop(cap->oap);
-          // Clear got_int which may have been set by Ctrl+C signal
           got_int = false;
           brutal_reset_ctrl_quit_count();
           return;
         } else {
-            // Normal mode, no selection: Increment counter
+            // Normal mode, no selection: Copy current line inline and increment 3x quit counter
             brutal_increment_ctrl_quit_count();
             if (brutal_check_ctrl_quit()) {
                 brutal_bypass_quit_block = true;
@@ -6213,7 +6212,7 @@ static void nv_esc(cmdarg_T *cap)
                 brutal_bypass_quit_block = false;
                 return;
             }
-            // Block standard Ctrl-C message
+            brutal_copy_current_line_to_clipboard();
             clearop(cap->oap);
             got_int = false;
             return;
@@ -6606,6 +6605,12 @@ static void nv_put_opt(cmdarg_T *cap, bool fix_indent)
     flags |= PUT_BLOCK_INNER;
   }
 
+  if (brutal_mode == BRUTAL_EASY && cap->oap->regname == '+') {
+    // Normalize clipboard register to characterwise without trailing newline
+    // so Windows-style paste inserts inline at the cursor rather than on a new line.
+    savereg = brutal_get_paste_reg('+');
+  }
+
   if (Visual.active) {
     // Putting in Visual mode: The put text replaces the selected
     // text.  First delete the selected text, then put the new text.
@@ -6617,8 +6622,9 @@ static void nv_put_opt(cmdarg_T *cap, bool fix_indent)
     // '+' and '*' could be the same selection
     bool clipoverwrite = (regname == '+' || regname == '*')
                          && (cb_flags & (kOptCbFlagUnnamed | kOptCbFlagUnnamedplus));
-    if (regname == 0 || regname == '"' || clipoverwrite
-        || ascii_isdigit(regname) || regname == '-') {
+    if (savereg == NULL
+        && (regname == 0 || regname == '"' || clipoverwrite
+            || ascii_isdigit(regname) || regname == '-')) {
       // The delete might overwrite the register we want to put, save it first
       savereg = copy_register(regname);
     }
@@ -6764,22 +6770,38 @@ static void nv_win_cut(cmdarg_T *cap)
     nv_addsub(cap);
     return;
   }
-  
+
   if (Visual.active) {
-    // Visual mode: cut selection to clipboard
+    // Visual/Select mode: cut selection to clipboard and normalize inline
     cap->oap->regname = '+';
+    cap->oap->op_type = OP_DELETE;
     cap->cmdchar = 'd';
-    nv_operator(cap);
+    do_pending_operator(cap, curwin->w_curswant, false);
+    brutal_normalize_clipboard_reg();
+    clearop(cap->oap);
+    brutal_reset_ctrl_quit_count();
   } else {
-    // Normal mode: cut entire line to clipboard
+    // Normal mode: check 3x quit shortcut, and cut entire line inline to clipboard
+    brutal_increment_ctrl_quit_count();
+    if (brutal_check_ctrl_quit()) {
+      brutal_bypass_quit_block = true;
+      do_cmdline_cmd("qa!");
+      brutal_bypass_quit_block = false;
+      return;
+    }
     cap->oap->regname = '+';
     cap->cmdchar = 'd';
-    cap->cmdchar = 'd';  // dd
     nv_operator(cap);
+    finish_op = true;
+    nv_operator(cap);  // second 'd' -> dd
+    do_pending_operator(cap, curwin->w_curswant, false);
+    finish_op = false;
+    brutal_normalize_clipboard_reg();
+    clearop(cap->oap);
   }
 }
 
-/// Windows-style Ctrl+V: Paste from clipboard (EASY mode only) 
+/// Windows-style Ctrl+V: Paste from clipboard inline at cursor (EASY mode only)
 static void nv_win_paste(cmdarg_T *cap)
 {
   if (brutal_mode != BRUTAL_EASY) {
@@ -6787,10 +6809,11 @@ static void nv_win_paste(cmdarg_T *cap)
     nv_visual(cap);
     return;
   }
-  
-  // Paste from clipboard register '+'
+
+  // Paste from clipboard register '+' before cursor and place cursor after pasted text ("+gP)
   cap->oap->regname = '+';
-  cap->cmdchar = 'p';
+  cap->cmdchar = 'g';
+  cap->nchar = 'P';
   nv_put(cap);
 }
 
@@ -6802,12 +6825,13 @@ static void nv_win_visual_enter(cmdarg_T *cap)
     nv_down(cap);
     return;
   }
-  
-  // Copy to clipboard and exit visual mode
+
+  // Copy selection to clipboard inline and exit visual mode
   cap->oap->regname = '+';
   cap->oap->op_type = OP_YANK;
-  op_yank(cap->oap, false);
-  end_visual_mode();
+  cap->cmdchar = 'y';
+  do_pending_operator(cap, curwin->w_curswant, false);
+  brutal_normalize_clipboard_reg();
   check_cursor_col(curwin);
   curwin->w_set_curswant = true;
   redraw_curbuf_later(UPD_INVERTED);
