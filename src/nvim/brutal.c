@@ -10,13 +10,18 @@
 #include <string.h>
 #include <time.h>
 
+#include "nvim/api/private/helpers.h"
 #include "nvim/ascii_defs.h"
 #include "nvim/brutal.h"
+#include "nvim/buffer.h"
+#include "nvim/clipboard.h"
+#include "nvim/cursor.h"
 #include "nvim/ex_docmd.h"
 #include "nvim/globals.h"
 #include "nvim/keycodes.h"
 #include "nvim/message.h"
 #include "nvim/os/time.h"
+#include "nvim/register.h"
 #include "nvim/ui.h"
 #include "nvim/vim_defs.h"
 
@@ -125,14 +130,20 @@ void brutal_init( void )
   
   // EASY mode: Enable shift-arrow text selection and clipboard operations
   if ( brutal_mode == BRUTAL_EASY ) {
-    // Set keymodel to include "startsel" for shift-selection
-    // This enables Shift+Arrow to start selection
+    // Exclusive selection matches Windows behavior:
+    // - Shift+End selects to end of line without including trailing newline
+    // - Shift+Right selects 1 character at a time
+    // - Shift+Down selects line without grabbing first char of next line
+    do_cmdline_cmd( "set selection=exclusive" );
+
+    // Allow cursor to move after the last character of a line (like Windows / Insert mode)
+    do_cmdline_cmd( "set virtualedit=onemore" );
+
+    // Set keymodel to include "startsel,stopsel" for Shift-key selection
     do_cmdline_cmd( "set keymodel=startsel,stopsel" );
-    
-    // Set selectmode to "key" so Shift+Arrow enters select mode
-    do_cmdline_cmd( "set selectmode=key" );
-    // Set keymodel to start selection with shift-keys
-    do_cmdline_cmd( "set keymodel=startsel,stopsel" );
+
+    // Set selectmode so Shift+Arrow/Home/End and mouse drag enter Select mode
+    do_cmdline_cmd( "set selectmode=mouse,key" );
   }
 
   // Add :Q command alias for :quit
@@ -465,4 +476,59 @@ bool brutal_check_repeated_esc( void )
     }
   }
   return false;
+}
+
+/// Normalize the '+' clipboard register to characterwise without a trailing empty line,
+/// so copying or cutting a line pastes inline at the cursor instead of creating a new line.
+void brutal_normalize_clipboard_reg( void )
+{
+  yankreg_T *reg = get_y_register( PLUS_REGISTER );
+  if ( reg == NULL || reg->y_array == NULL || reg->y_size == 0 ) {
+    return;
+  }
+
+  bool changed = false;
+  if ( reg->y_type == kMTLineWise ) {
+    reg->y_type = kMTCharWise;
+    changed = true;
+  }
+
+  if ( reg->y_type == kMTCharWise && reg->y_size > 1
+       && reg->y_array[reg->y_size - 1].size == 0 ) {
+    API_CLEAR_STRING( reg->y_array[reg->y_size - 1] );
+    reg->y_size--;
+    changed = true;
+  }
+
+  op_reg_set_previous( '+' );
+
+  if ( changed ) {
+    set_clipboard( '+', reg );
+  }
+}
+
+/// Copy the current cursor line (without trailing newline) into the '+' clipboard register.
+void brutal_copy_current_line_to_clipboard( void )
+{
+  char *line = get_cursor_line_ptr();
+  ssize_t len = ( ssize_t )get_cursor_line_len();
+  write_reg_contents_ex( '+', line, len, false, kMTCharWise, 0 );
+  op_reg_set_previous( '+' );
+}
+
+/// Return an allocated copy of `regname` normalized to characterwise without a trailing
+/// empty line so pasting inserts inline at the cursor position.
+/// Caller must free with free_register(reg); xfree(reg);
+yankreg_T *brutal_get_paste_reg( int regname )
+{
+  yankreg_T *reg = copy_register( regname );
+  if ( reg->y_type == kMTLineWise ) {
+    reg->y_type = kMTCharWise;
+  }
+  if ( reg->y_type == kMTCharWise && reg->y_size > 1
+       && reg->y_array[reg->y_size - 1].size == 0 ) {
+    API_CLEAR_STRING( reg->y_array[reg->y_size - 1] );
+    reg->y_size--;
+  }
+  return reg;
 }
