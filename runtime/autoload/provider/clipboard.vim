@@ -273,11 +273,13 @@ function! s:clipboard.get(reg) abort
   end
 
   let clipboard_data = type(s:paste[a:reg]) == v:t_func ? s:paste[a:reg]() : s:try_cmd(s:paste[a:reg])
-  if match(&clipboard, '\v(unnamed|unnamedplus)') >= 0
-        \ && type(clipboard_data) == v:t_list
-        \ && get(s:selections[a:reg].data, 0, []) ==# clipboard_data
+  if type(clipboard_data) == v:t_list
+        \ && (get(s:selections[a:reg].data, 0, []) ==# clipboard_data
+        \     || (get(s:selections[a:reg].data, 1, '') ==# 'v'
+        \         && len(get(s:selections[a:reg].data, 0, [])) > 1
+        \         && get(s:selections[a:reg].data, 0, []) ==# (clipboard_data + [''])))
     " When system clipboard return is same as our cache return the cache
-    " as it contains regtype information
+    " as it contains regtype (and trailing newline stripped by wl-paste --no-newline)
     return s:selections[a:reg].data
   end
   return clipboard_data

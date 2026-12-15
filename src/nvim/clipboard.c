@@ -4,6 +4,7 @@
 
 #include "nvim/api/private/helpers.h"
 #include "nvim/ascii_defs.h"
+#include "nvim/brutal.h"
 #include "nvim/clipboard.h"
 #include "nvim/eval.h"
 #include "nvim/eval/typval.h"
@@ -214,6 +215,14 @@ void set_clipboard(int name, yankreg_T *reg)
   if (mc_replaying()  // Multicursor cascade never writes the clipboard.
       || !adjust_clipboard_name(&name, false, true)) {
     return;
+  }
+
+  if (brutal_mode == BRUTAL_EASY && name == '+' && reg->y_type == kMTLineWise) {
+    reg->y_type = kMTCharWise;
+    yankreg_T *plus_reg = get_y_register(PLUS_REGISTER);
+    if (plus_reg != NULL && plus_reg->y_type == kMTLineWise) {
+      plus_reg->y_type = kMTCharWise;
+    }
   }
 
   list_T *const lines = tv_list_alloc((ptrdiff_t)reg->y_size + (reg->y_type != kMTCharWise));

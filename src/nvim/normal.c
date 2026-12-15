@@ -583,8 +583,12 @@ static bool normal_handle_special_visual_command(NormalState *s)
     redraw_curbuf_later(UPD_INVERTED);
   }
 
-  // Keys that work different when 'keymodel' contains "startsel"
-  if (km_startsel) {
+  // Keys that work different when 'keymodel' contains "startsel".
+  // In EASY mode, keep K_S_UP/DOWN/LEFT/RIGHT routed to nv_win_shift_arrow.
+  const bool easy_shift_arrow = (brutal_mode == BRUTAL_EASY
+                                 && (s->ca.cmdchar == K_S_UP || s->ca.cmdchar == K_S_DOWN
+                                     || s->ca.cmdchar == K_S_LEFT || s->ca.cmdchar == K_S_RIGHT));
+  if (km_startsel && !easy_shift_arrow) {
     if (nv_cmds[s->idx].cmd_flags & NV_SS) {
       unshift_special(&s->ca);
       s->idx = find_command(s->ca.cmdchar);
@@ -1234,8 +1238,12 @@ static int normal_execute(VimState *state, int key)
   s->old_pos = curwin->w_cursor;           // remember where the cursor was
 
   // When 'keymodel' contains "startsel" some keys start Select/Visual
-  // mode.
-  if (!Visual.active && km_startsel) {
+  // mode. In EASY mode, K_S_UP/DOWN/LEFT/RIGHT go directly through
+  // nv_win_shift_arrow so first/last line boundaries behave like Windows.
+  const bool easy_shift_arrow = (brutal_mode == BRUTAL_EASY
+                                 && (s->ca.cmdchar == K_S_UP || s->ca.cmdchar == K_S_DOWN
+                                     || s->ca.cmdchar == K_S_LEFT || s->ca.cmdchar == K_S_RIGHT));
+  if (!Visual.active && km_startsel && !easy_shift_arrow) {
     if (nv_cmds[s->idx].cmd_flags & NV_SS) {
       start_selection();
       unshift_special(&s->ca);
@@ -2614,6 +2622,18 @@ bool nv_screengo(oparg_T *oap, int dir, int dist, bool skip_conceal)
 /// cap->arg must be true for CTRL-E.
 void nv_scroll_line(cmdarg_T *cap)
 {
+  if (brutal_mode == BRUTAL_EASY && !cap->arg) {
+    // EASY mode: Ctrl+Y performs Redo (symmetric with Ctrl+Z Undo)
+    if (Visual.active) {
+      end_visual_mode();
+      redraw_curbuf_later(UPD_INVERTED);
+    }
+    if (!checkclearopq(cap->oap)) {
+      u_redo(cap->count1);
+      curwin->w_set_curswant = true;
+    }
+    return;
+  }
   if (!checkclearop(cap->oap)) {
     scroll_redraw(cap->arg, cap->count1);
   }
@@ -5202,9 +5222,20 @@ static void nv_window(cmdarg_T *cap)
   }
 }
 
-/// CTRL-Z: Suspend
+/// CTRL-Z: Suspend (or Undo in EASY mode)
 static void nv_suspend(cmdarg_T *cap)
 {
+  if (brutal_mode == BRUTAL_EASY) {
+    if (Visual.active) {
+      end_visual_mode();
+      redraw_curbuf_later(UPD_INVERTED);
+    }
+    if (!checkclearopq(cap->oap)) {
+      u_undo(cap->count1);
+      curwin->w_set_curswant = true;
+    }
+    return;
+  }
   clearop(cap->oap);
   if (Visual.active) {
     end_visual_mode();                  // stop Visual mode
@@ -6235,6 +6266,7 @@ static void nv_esc(cmdarg_T *cap)
     if (brutal_mode == BRUTAL_EASY) {
         got_int = false;
         if (Visual.active) {
+          Visual.select = false;  // Keep explicit '+' register intact
           cap->oap->regname = '+';  // Use + register for clipboard
           cap->oap->op_type = OP_YANK;
           cap->cmdchar = 'y';  // Simulate 'y' command for do_pending_operator
@@ -6665,7 +6697,8 @@ static void nv_put_opt(cmdarg_T *cap, bool fix_indent)
     // overwrites if the old contents is being put.
     was_visual = true;
     int regname = cap->oap->regname;
-    bool keep_registers = cap->cmdchar == 'P';
+    bool keep_registers = cap->cmdchar == 'P'
+                          || (brutal_mode == BRUTAL_EASY && regname == '+');
     // '+' and '*' could be the same selection
     bool clipoverwrite = (regname == '+' || regname == '*')
                          && (cb_flags & (kOptCbFlagUnnamed | kOptCbFlagUnnamedplus));
@@ -6820,7 +6853,9 @@ static void nv_win_cut(cmdarg_T *cap)
   }
 
   if (Visual.active) {
-    // Visual/Select mode: cut selection to clipboard and normalize inline
+    // Visual/Select mode: clear Visual.select so op_delete() does not overwrite
+    // oap->regname ('+') with Visual.select_reg (0), then cut to clipboard.
+    Visual.select = false;
     cap->oap->regname = '+';
     cap->oap->op_type = OP_DELETE;
     cap->cmdchar = 'd';
@@ -6858,6 +6893,11 @@ static void nv_win_paste(cmdarg_T *cap)
     return;
   }
 
+  if (Visual.active) {
+    // Ensure Select mode does not overwrite '_' register when replacing selection
+    Visual.select = false;
+  }
+
   // Paste from clipboard register '+' before cursor and place cursor after pasted text ("+gP)
   cap->oap->regname = '+';
   cap->cmdchar = 'g';
@@ -6875,6 +6915,7 @@ static void nv_win_visual_enter(cmdarg_T *cap)
   }
 
   // Copy selection to clipboard inline and exit visual mode
+  Visual.select = false;
   cap->oap->regname = '+';
   cap->oap->op_type = OP_YANK;
   cap->cmdchar = 'y';
@@ -6903,20 +6944,37 @@ static void nv_win_shift_arrow(cmdarg_T *cap)
     return;
   }
   
-  // EASY mode: Start visual selection if not already active
-  // Use Visual mode (not Select mode) for Windows-style selection
+  // EASY mode: Start selection if not already active
   if (!Visual.active) {
-    Visual.select = false;  // Ensure we're in Visual, not Select mode
-    n_start_visual_mode('v');
+    if (km_startsel) {
+      start_selection();
+    } else {
+      Visual.select = false;
+      n_start_visual_mode('v');
+    }
   }
-  
-  // Move cursor based on arrow key - visual mode extends automatically
+
+  // Move cursor based on arrow key - selection extends automatically.
+  // Match Windows boundary behavior: Shift+Up on line 1 extends to col 0;
+  // Shift+Down on the last line extends to end-of-line.
   if (cap->cmdchar == K_S_UP) {
-    cap->arg = false;  // nv_up expects this
-    nv_up(cap);
+    if (curwin->w_cursor.lnum == 1) {
+      curwin->w_cursor.col = 0;
+      curwin->w_cursor.coladd = 0;
+      curwin->w_set_curswant = true;
+    } else {
+      cap->arg = false;  // nv_up expects this
+      nv_up(cap);
+    }
   } else if (cap->cmdchar == K_S_DOWN) {
-    cap->arg = false;
-    nv_down(cap);
+    if (curwin->w_cursor.lnum == curbuf->b_ml.ml_line_count) {
+      curwin->w_cursor.col = ml_get_len(curwin->w_cursor.lnum);
+      curwin->w_cursor.coladd = 0;
+      curwin->w_set_curswant = true;
+    } else {
+      cap->arg = false;
+      nv_down(cap);
+    }
   } else if (cap->cmdchar == K_S_LEFT) {
     nv_left(cap);
   } else if (cap->cmdchar == K_S_RIGHT) {

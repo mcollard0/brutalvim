@@ -686,11 +686,16 @@ static int insert_execute(VimState *state, int key)
 
   if (s->c == Ctrl_V || s->c == Ctrl_Q) {
     if (brutal_mode == BRUTAL_EASY && s->c == Ctrl_V) {
-      // Paste from clipboard (+) inline at cursor position
+      // Paste from clipboard (+) at cursor position as its own undoable step
+      u_sync(curbuf, true);
       yankreg_T *reg = brutal_get_paste_reg('+');
       do_put('+', reg, BACKWARD, 1, PUT_CURSEND);
       free_register(reg);
       xfree(reg);
+      u_sync(curbuf, true);
+      Ins.need_undo = true;
+      Ins.update_start_orig = false;
+      Ins.start = curwin->w_cursor;
       return 1; // Stay in Insert mode
     }
     ins_ctrl_v();
@@ -757,6 +762,7 @@ static int insert_handle_key(InsertState *s)
       got_int = false;
       if (Visual.active) {
         // Visual/Select active: Copy to clipboard inline and reset counter
+        Visual.select = false;
         do_cmdline_cmd("normal! \"+y");
         brutal_normalize_clipboard_reg();
         brutal_reset_ctrl_quit_count();
@@ -796,6 +802,9 @@ static int insert_handle_key(InsertState *s)
   case Ctrl_Z:
     if (brutal_mode == BRUTAL_EASY) {
       u_undo(1);
+      Ins.need_undo = true;
+      Ins.update_start_orig = false;
+      Ins.start = curwin->w_cursor;
       return 1; // Stay in Insert mode
     }
     goto normalchar;                // insert CTRL-Z as normal char
@@ -1178,6 +1187,13 @@ static int insert_handle_key(InsertState *s)
       }
       break;
     }
+    if (brutal_mode == BRUTAL_EASY) {
+      // Break undo on <CR> in EASY mode so multi-line typing supports per-line Ctrl+Z / Ctrl+Y
+      u_sync(curbuf, true);
+      Ins.need_undo = true;
+      Ins.update_start_orig = false;
+      Ins.start = curwin->w_cursor;
+    }
     if (!ins_eol(s->c)) {
       return 0;  // out of memory
     }
@@ -1202,10 +1218,16 @@ static int insert_handle_key(InsertState *s)
   case Ctrl_X:        // Enter CTRL-X mode
     if (brutal_mode == BRUTAL_EASY) {
       if (Visual.active) {
-        // Cut selection to clipboard (+) inline
+        // Cut selection to clipboard (+) as its own undoable step
+        Visual.select = false;
+        u_sync(curbuf, true);
         do_cmdline_cmd("normal! \"+d");
         brutal_normalize_clipboard_reg();
         brutal_reset_ctrl_quit_count();
+        u_sync(curbuf, true);
+        Ins.need_undo = true;
+        Ins.update_start_orig = false;
+        Ins.start = curwin->w_cursor;
         return 1; // Stay in Insert mode
       }
       brutal_increment_ctrl_quit_count();
@@ -1215,9 +1237,14 @@ static int insert_handle_key(InsertState *s)
         brutal_bypass_quit_block = false;
         return 0;
       }
-      // Cut current line to clipboard (+) inline
+      // Cut current line to clipboard (+) as its own undoable step
+      u_sync(curbuf, true);
       do_cmdline_cmd("normal! \"+dd");
       brutal_normalize_clipboard_reg();
+      u_sync(curbuf, true);
+      Ins.need_undo = true;
+      Ins.update_start_orig = false;
+      Ins.start = curwin->w_cursor;
       return 1; // Stay in Insert mode
     }
     ins_ctrl_x();
@@ -1267,7 +1294,15 @@ static int insert_handle_key(InsertState *s)
     insert_do_complete(s);
     break;
 
-  case Ctrl_Y:        // copy from previous line or scroll down
+  case Ctrl_Y:        // copy from previous line or scroll down (Redo in EASY mode)
+    if (brutal_mode == BRUTAL_EASY) {
+      u_redo(1);
+      Ins.need_undo = true;
+      Ins.update_start_orig = false;
+      Ins.start = curwin->w_cursor;
+      return 1; // Stay in Insert mode
+    }
+    FALLTHROUGH;
   case Ctrl_E:        // copy from next line or scroll up
     s->c = ins_ctrl_ey(s->c);
     break;

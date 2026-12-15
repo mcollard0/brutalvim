@@ -4178,7 +4178,7 @@ static void intro_message_brutal(bool colon)
     "[ EASY MODE ]",
     "────────────────────────────────────────────",
     "• Arrow keys enabled for navigation",
-    "• Windows shortcuts: Ctrl+Z, Ctrl+C, Ctrl+V, Ctrl+X",
+    "• Windows shortcuts: Ctrl+Z, Ctrl+Y, Ctrl+C, Ctrl+V, Ctrl+X",
     "• Easter egg: 'fuck you let me out' in INSERT mode",
     "• Emergency quit: :q! or :quit!",
     "────────────────────────────────────────────",

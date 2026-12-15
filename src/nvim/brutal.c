@@ -179,15 +179,16 @@ bool brutal_should_block_key( int c )
 /// @return The remapped character (or K_IGNORE if handled internally)
 int brutal_apply_easy_mode_mappings( int c )
 {
-  // Map Ctrl+Z to undo (always available, not just EASY mode)
-  if ( c == Ctrl_Z ) {
+  // Map Ctrl+Z to undo outside EASY mode (in EASY mode, nv_suspend/insert handle
+  // Ctrl+Z directly so Visual/Select mode selections are not overwritten with 'u').
+  if ( c == Ctrl_Z && brutal_mode != BRUTAL_EASY ) {
     return 'u';
   }
-  
+
   // Shift+Arrow keys are handled in normal.c/visual mode code
-  // Ctrl+C/V/X are handled in normal.c/visual mode code
+  // Ctrl+Z/Y/C/V/X in EASY mode are handled in normal.c and insert.c
   // This function is for simple character remapping only
-  
+
   return c;
 }
 
@@ -478,8 +479,8 @@ bool brutal_check_repeated_esc( void )
   return false;
 }
 
-/// Normalize the '+' clipboard register to characterwise without a trailing empty line,
-/// so copying or cutting a line pastes inline at the cursor instead of creating a new line.
+/// Normalize the '+' clipboard register from linewise to characterwise so single-line
+/// yanks/cuts paste inline at the cursor while preserving multi-line selections intact.
 void brutal_normalize_clipboard_reg( void )
 {
   yankreg_T *reg = get_y_register( PLUS_REGISTER );
@@ -487,24 +488,11 @@ void brutal_normalize_clipboard_reg( void )
     return;
   }
 
-  bool changed = false;
   if ( reg->y_type == kMTLineWise ) {
     reg->y_type = kMTCharWise;
-    changed = true;
-  }
-
-  if ( reg->y_type == kMTCharWise && reg->y_size > 1
-       && reg->y_array[reg->y_size - 1].size == 0 ) {
-    API_CLEAR_STRING( reg->y_array[reg->y_size - 1] );
-    reg->y_size--;
-    changed = true;
   }
 
   op_reg_set_previous( '+' );
-
-  if ( changed ) {
-    set_clipboard( '+', reg );
-  }
 }
 
 /// Copy the current cursor line (without trailing newline) into the '+' clipboard register.
@@ -516,19 +504,14 @@ void brutal_copy_current_line_to_clipboard( void )
   op_reg_set_previous( '+' );
 }
 
-/// Return an allocated copy of `regname` normalized to characterwise without a trailing
-/// empty line so pasting inserts inline at the cursor position.
+/// Return an allocated copy of `regname` normalized from linewise to characterwise
+/// so pasting inserts at the cursor position while preserving multi-line cuts/copies.
 /// Caller must free with free_register(reg); xfree(reg);
 yankreg_T *brutal_get_paste_reg( int regname )
 {
   yankreg_T *reg = copy_register( regname );
   if ( reg->y_type == kMTLineWise ) {
     reg->y_type = kMTCharWise;
-  }
-  if ( reg->y_type == kMTCharWise && reg->y_size > 1
-       && reg->y_array[reg->y_size - 1].size == 0 ) {
-    API_CLEAR_STRING( reg->y_array[reg->y_size - 1] );
-    reg->y_size--;
   }
   return reg;
 }
