@@ -660,6 +660,12 @@ int main(int argc, char **argv)
     TIME_MSG("diff scrollbinding");
   }
 
+  // Start in Insert mode when running in easy mode and editing a normal modifiable buffer.
+  if (brutal_mode == BRUTAL_EASY && restart_edit == 0 && curbuf->b_p_ma && bt_normal(curbuf)
+      && (curbuf->b_ffname == NULL || !os_isdir(curbuf->b_ffname))) {
+    restart_edit = 'i';
+  }
+
   // If ":startinsert" command used, stuff a dummy command to be able to
   // call normal_cmd(), which will then start Insert mode.
   if (restart_edit != 0) {

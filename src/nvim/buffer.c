@@ -33,6 +33,7 @@
 #include "nvim/assert_defs.h"
 #include "nvim/autocmd.h"
 #include "nvim/autocmd_defs.h"
+#include "nvim/brutal.h"
 #include "nvim/buffer.h"
 #include "nvim/buffer_updates.h"
 #include "nvim/change.h"
@@ -1733,6 +1734,8 @@ void set_curbuf(buf_T *buf, int action, bool update_jumplist)
 
   // close_windows() or apply_autocmds() may change curbuf and wipe out "buf"
   prevbuf = curbuf;
+  const bool from_netrw = prevbuf != NULL && prevbuf->b_p_ft != NULL
+                          && strcmp(prevbuf->b_p_ft, "netrw") == 0;
   bufref_T newbufref;
   bufref_T prevbufref;
   set_bufref(&prevbufref, prevbuf);
@@ -1784,6 +1787,14 @@ void set_curbuf(buf_T *buf, int action, bool update_jumplist)
 
   // Maybe cd to buffer-local directory
   update_cwd(kCdCauseBuffer);
+
+  if (brutal_mode == BRUTAL_EASY && from_netrw
+      && (!bufref_valid(&prevbufref) || curbuf != prevbuf)
+      && curbuf->b_ffname != NULL && !os_isdir(curbuf->b_ffname)
+      && strcmp(curbuf->b_p_ft, "netrw") != 0
+      && curbuf->b_p_ma && bt_normal(curbuf) && restart_edit == 0) {
+    restart_edit = 'i';
+  }
 }
 
 /// Enter a new current buffer.

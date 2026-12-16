@@ -20,6 +20,7 @@
 #include "nvim/ascii_defs.h"
 #include "nvim/autocmd.h"
 #include "nvim/autocmd_defs.h"
+#include "nvim/brutal.h"
 #include "nvim/buffer.h"
 #include "nvim/buffer_defs.h"
 #include "nvim/buffer_updates.h"
@@ -2390,6 +2391,8 @@ int do_ecmd(int fnum, char *ffname, char *sfname, exarg_T *eap, linenr_T newlnum
   }
 
   set_bufref(&old_curbuf, curbuf);
+  const bool from_netrw = curbuf != NULL && curbuf->b_p_ft != NULL
+                          && strcmp(curbuf->b_p_ft, "netrw") == 0;
 
   if (fnum != 0) {
     if (fnum == curbuf->b_fnum) {       // file is already being edited
@@ -2950,6 +2953,13 @@ int do_ecmd(int fnum, char *ffname, char *sfname, exarg_T *eap, linenr_T newlnum
 
   // Change directories when the 'acd' option is set.
   do_autochdir();
+
+  if (retval == OK && brutal_mode == BRUTAL_EASY && from_netrw
+      && curbuf->b_ffname != NULL && !os_isdir(curbuf->b_ffname)
+      && strcmp(curbuf->b_p_ft, "netrw") != 0
+      && curbuf->b_p_ma && bt_normal(curbuf) && restart_edit == 0) {
+    restart_edit = 'i';
+  }
 
 theend:
   if (bufref_valid(&old_curbuf) && old_curbuf.br_buf->terminal != NULL) {
